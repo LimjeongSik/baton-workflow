@@ -16,6 +16,8 @@ const REVIEW_MARK = path.join(PLUGINS, "review/skills/codex/scripts/mark-passed.
 const SECURITY_MARK = path.join(PLUGINS, "security/skills/sign-off/scripts/mark-passed.mjs");
 const DELTA = path.join(PLUGINS, "review/skills/codex/scripts/delta.mjs");
 const STAGE = path.join(PLUGINS, "git/skills/ship/scripts/stage.mjs");
+const BUILD_STAGE = path.join(PLUGINS, "feature/skills/build/scripts/stage.mjs");
+const CORE = path.resolve(import.meta.dirname, "../shared/gate-core.mjs");
 
 const tmpRoots = [];
 after(() => tmpRoots.forEach((dir) => rmSync(dir, { recursive: true, force: true })));
@@ -499,6 +501,59 @@ describe("ship 단계 기록", () => {
         assert.equal(plan.effective, "trivial");
         assert.equal(plan.stages.review.status, "passed");
         assert.equal(plan.stages.audit.status, "pending");
+    });
+});
+
+describe("스킬 간 검사 기록 공유", () => {
+    test("문서를 먼저 고치고 feature:build가 stage.mjs run으로 검증하면 git:ship의 plan이 그 통과를 그대로 재사용한다", () => {
+        const repo = makeRepo();
+        repo.write("src/a.js", "x\n");
+        repo.write("docs/PROGRESS.md", "# 진행\n7. 검증 직전 기록\n");
+        assert.equal(run(BUILD_STAGE, repo.root, ["run", "checks", "--", "node -e 0"]).status, 0);
+        assert.equal(run(BUILD_STAGE, repo.root, ["run", "tests", "--", "node -e 0"]).status, 0);
+        const plan = JSON.parse(run(STAGE, repo.root, ["plan", "--json"]).stdout);
+        assert.equal(plan.stages.checks.status, "passed");
+        assert.equal(plan.stages.tests.status, "passed");
+
+        // 검증 뒤에 문서를 고치면 기록을 재사용하지 않는다. 문서도 지문에 들어가기 때문이며, 그래서 build는 문서를 검증 전에 고친다.
+        repo.write("docs/PROGRESS.md", "# 진행\n7. 검증 뒤 수정\n");
+        assert.equal(JSON.parse(run(STAGE, repo.root, ["plan", "--json"]).stdout).stages.checks.status, "todo");
+    });
+});
+
+describe("해시 일괄 조회", () => {
+    test("파일이 많아도(묶음 경계 포함) 파일별 조회와 같은 해시를 내고, staged·삭제·이름 변경을 구분한다", async () => {
+        const repo = makeRepo();
+        for (let i = 0; i < 230; i++) repo.write(`src/f${i}.js`, `v${i}\n`);
+        repo.write("src/gone.js", "g\n");
+        repo.write("src/old.js", "o\n");
+        repo.git("add", "-A");
+        repo.git("commit", "-q", "-m", "base");
+        for (let i = 0; i < 230; i++) repo.write(`src/f${i}.js`, `w${i}\n`);
+        repo.git("add", "src/f0.js");
+        repo.write("src/f0.js", "worktree\n");
+        repo.git("rm", "-q", "src/gone.js");
+        repo.git("mv", "src/old.js", "src/new name.js");
+        repo.write("src/untracked.js", "u\n");
+
+        const core = await import(CORE);
+        const changes = core.pendingChanges(repo.root);
+        const find = (file, where) => changes.find((change) => change.path === file && change.where === where);
+        assert.equal(find("src/f0.js", "staged").hash, repo.git("rev-parse", ":src/f0.js"));
+        assert.equal(find("src/f0.js", "worktree").hash, repo.git("hash-object", "src/f0.js"));
+        assert.equal(find("src/f229.js", "worktree").hash, repo.git("hash-object", "src/f229.js"));
+        assert.equal(find("src/gone.js", "staged").hash, core.DELETED);
+        assert.equal(find("src/old.js", "staged").hash, core.DELETED);
+        assert.equal(find("src/new name.js", "staged").hash, repo.git("rev-parse", ":src/new name.js"));
+        assert.equal(find("src/untracked.js", "worktree").untracked, true);
+
+        const tree = core.snapshotTree(repo.root);
+        const snapshot = core.snapshotChanges(repo.root, { tree, base: "HEAD" });
+        assert.equal(snapshot.length, 234);
+        for (const change of snapshot) {
+            const expected = change.hash === core.DELETED ? core.DELETED : repo.git("rev-parse", `${tree}:${change.path}`);
+            assert.equal(change.hash, expected, change.path);
+        }
     });
 });
 

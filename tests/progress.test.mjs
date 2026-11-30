@@ -63,6 +63,30 @@ describe("세션 시작 알림", () => {
     });
 });
 
+describe("검증 예정(pre-verify) 표시", () => {
+    test("7절이 검증 예정이면 문서가 아니라 검사 기록의 실제 결과를 알린다", () => {
+        const repo = makeRepo(today);
+        repo.write("docs/PROGRESS.md", `# 진행\n> 최종 갱신: ${today}\n## 7. 마지막 검증\n검증 예정 (${today}): \`npm test\` · 결과는 stage.mjs 기록 기준\n`);
+        repo.write("src/a.js", "x\n");
+        let context = hook(repo.root);
+        assert.match(context, /검증 예정/);
+        assert.match(context, /검증되지 않은 것으로 본다/);
+
+        assert.equal(run(STAGE, repo.root, ["run", "checks", "--", "node -e 0"]).status, 0);
+        assert.notEqual(run(STAGE, repo.root, ["run", "tests", "--", "node -e process.exit(1)"]).status, 0);
+        context = hook(repo.root);
+        assert.match(context, /checks 통과/);
+        assert.match(context, /tests 실패/);
+        assert.match(context, /통과로 믿지 말고/);
+
+        repo.write("src/a.js", "y\n");
+        assert.match(hook(repo.root), /checks 기록 뒤 파일이 바뀜/);
+
+        const facts = run(FACTS, repo.root).stdout;
+        assert.match(facts, /검증 예정"\(pre-verify\) 상태다/);
+    });
+});
+
 describe("facts.mjs", () => {
     test("갱신일 이후 커밋, 미커밋 변경, 검사 기록이 지금 내용과 같은지를 보인다", () => {
         const repo = makeRepo("2020-01-01");

@@ -17,8 +17,11 @@ CLAUDE.md는 **Claude가 작업 전에 읽는 규칙 문서**다. 루트 문서�
 ## 1. 사실 수집
 
 ```bash
-node "${CLAUDE_SKILL_DIR}/scripts/scan.mjs"
+node "${CLAUDE_SKILL_DIR}/scripts/scan.mjs"                       # 인자 없음: 저장소 전체
+node "${CLAUDE_SKILL_DIR}/scripts/scan.mjs" --only <폴더>,<폴더>   # 폴더 인자를 받았을 때
 ```
+
+폴더 인자를 받았으면 `--only`로 후보를 그 폴더(와 하위 폴더)로 좁히고, 2단계는 명령·규칙을 다시 맞추지 않고 **3번(하위 목록)만** 갱신한다. 3단계도 지정 폴더만 연다. 루트가 없거나 지정 폴더의 내용이 루트와 충돌하면 그때만 전체로 넓힌다.
 
 출력되는 JSON의 내용:
 - `stack`: Tailwind 사용 여부와 버전, TypeScript, 프레임워크, 플랫폼(`platform`: `react-native`·`expo`가 있으면 `"app"`, 웹 프레임워크만 있으면 `"web"`), 상태·네트워크·내비게이션 라이브러리(`libs`), import 별칭(`aliases`), `src/` 유무, 테스트 배치, 파일명 관례 표본(`naming`), 패키지 매니저와 검사 스크립트
@@ -75,10 +78,10 @@ node "${CLAUDE_SKILL_DIR}/scripts/scan.mjs"
 ## 4. 확인
 
 ```bash
-node "${CLAUDE_SKILL_DIR}/scripts/scan.mjs"
+node "${CLAUDE_SKILL_DIR}/scripts/scan.mjs" --links
 ```
 
-다시 실행해서 `dangling`과 `unlisted`가 비었는지 확인한다. 루트 줄 수(`claudeMd.root.lines`)가 60을 넘으면 더 내릴 것이 없는지 다시 본다.
+문서 연결만 다시 확인한다(스택·후보는 1단계와 같으므로 다시 내지 않는다). `dangling`과 `unlisted`가 비었는지 확인한다. 루트 줄 수(`claudeMd.root.lines`)가 60을 넘으면 더 내릴 것이 없는지 다시 본다.
 
 ## 5. 보고
 

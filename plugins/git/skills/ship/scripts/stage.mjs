@@ -1,5 +1,7 @@
 #!/usr/bin/env node
-// git:ship 파이프라인의 단계 기록: 위험도에 맞는 계획을 세우고, 같은 내용으로 이미 통과한 단계는 다시 돌리지 않게 한다.
+// 검사 단계 기록: 위험도에 맞는 계획을 세우고, 같은 내용으로 이미 통과한 단계는 다시 돌리지 않게 한다.
+// 정본은 shared/stage.mjs다. git:ship·feature:build·refactor:sweep의 scripts/에 복사해 두고(scripts/sync-shared.mjs),
+// 어느 스킬이 기록하든 같은 <git-dir>/baton/ 기록을 쓴다. build·sweep의 최종 검증을 ship과 progress가 그대로 재사용하는 이유다.
 //
 //   node stage.mjs plan [--json]                                  # 위험도, 단계별 계획, 이미 통과한 단계
 //   node stage.mjs run <단계> [--partial] [--env 이름,이름] -- <명령>  # 명령을 실행하고 결과를 그 실행 환경과 함께 기록
@@ -110,8 +112,10 @@ const scopeOption = () => (args.includes("--partial") ? "partial" : "full");
 if (command === "plan") {
     const risk = classifyRisk(root);
     const state = loadState();
+    // checks·tests 판단이 같은 환경 조회(패키지 매니저 버전, 설치 상태)를 반복하지 않게 이 실행 안에서만 공유한다.
+    const cache = new Map();
     const reuse = (stage) => {
-        const result = stageReuse(root, state.stages?.[stage], { fingerprint: state.fingerprint, tree: risk.tree });
+        const result = stageReuse(root, state.stages?.[stage], { fingerprint: state.fingerprint, tree: risk.tree, cache });
         return result.status === "changed" ? { status: "todo" } : result;
     };
     const stages = {

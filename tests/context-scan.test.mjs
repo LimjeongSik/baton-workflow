@@ -1,7 +1,7 @@
 // context 플러그인의 scan.mjs 테스트.
 // 임시 프로젝트를 만들어 스택 감지, CLAUDE.md 목록 대조, 후보 폴더 계산을 확인한다.
 
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -142,5 +142,59 @@ describe("후보 폴더", () => {
         assert.ok(candidates.some((c) => c.dir === "src/lib"));
         const tiny = candidates.find((c) => c.dir === "src/tiny");
         assert.equal(tiny.hasClaudeMd, true);
+    });
+
+    test("--only는 후보를 지정 폴더로 좁히고, --links는 문서 연결만 낸다", () => {
+        const root = makeProject({
+            ...files("src/lib", ["a.ts", "b.ts"]),
+            ...files("src/api", ["a.ts", "b.ts"]),
+            ...files("src/api/users", ["a.ts", "b.ts"]),
+            "src/api/CLAUDE.md": "# api\n",
+            "CLAUDE.md": "# root\n- `src/gone/CLAUDE.md`\n",
+        });
+        const only = scan(root, "--min-files", "2", "--only", "./src/api/");
+        assert.deepEqual(only.candidates.map((c) => c.dir), ["src/api", "src/api/users"]);
+        assert.ok(only.stack);
+        assert.deepEqual(only.claudeMd.unlisted, ["src/api/CLAUDE.md"]);
+
+        const links = scan(root, "--links");
+        assert.deepEqual(Object.keys(links).sort(), ["claudeMd", "root"]);
+        assert.deepEqual(links.claudeMd.dangling, ["src/gone/CLAUDE.md"]);
+        assert.deepEqual(links.claudeMd.unlisted, ["src/api/CLAUDE.md"]);
+    });
+
+    test("--only에 같은 폴더나 상위·하위 폴더를 겹쳐 지정해도 파일을 한 번만 센다", () => {
+        const root = makeProject({
+            ...files("src/api", ["a.ts", "b.ts"]),
+            "src/api/a.test.ts": "export {};\n",
+        });
+        for (const only of ["src/api,src/api", "src,src/api", "src/api,./src/,src"]) {
+            const result = scan(root, "--min-files", "4", "--only", only);
+            assert.equal(result.stack.tests.total, 1, only);
+            assert.deepEqual(result.candidates, [], `${only}: 소스 3개(테스트 포함)가 6개로 세어져 최소 파일 수 4를 넘으면 안 된다`);
+        }
+        assert.equal(scan(root, "--min-files", "3", "--only", "src/api,src/api").candidates[0].files, 3);
+        assert.deepEqual(scan(root, "--min-files", "4", "--only", "src,src/api").only, ["src"]);
+    });
+
+    test("--only는 지정 폴더 밖을 걷지 않고, 모든 모드가 같은 CLAUDE.md 목록(.gitignore 반영)을 낸다", () => {
+        const root = makeProject({
+            ...files("src/api", ["a.ts", "b.ts"]),
+            ...files("src/web", ["a.ts", "b.ts"]),
+            "src/web/CLAUDE.md": "# web\n",
+            "gen/CLAUDE.md": "# 무시됨\n",
+            "node_modules/pkg/CLAUDE.md": "# 무시됨\n",
+            ".hidden/CLAUDE.md": "# 무시됨\n",
+            ".gitignore": "gen/\nnode_modules/\n",
+            "CLAUDE.md": "# root\n",
+        });
+        execFileSync("git", ["init", "-q"], { cwd: root });
+        const full = scan(root, "--min-files", "2");
+        const only = scan(root, "--min-files", "2", "--only", "src/api");
+        assert.deepEqual(only.candidates.map((c) => c.dir), ["src/api"]);
+        assert.equal(only.stack.tests.total, 0);
+        assert.deepEqual(only.claudeMd, scan(root, "--links").claudeMd);
+        assert.deepEqual(only.claudeMd, full.claudeMd);
+        assert.deepEqual(only.claudeMd.nested.map((doc) => doc.path), ["src/web/CLAUDE.md"]);
     });
 });
