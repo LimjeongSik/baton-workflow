@@ -5,7 +5,10 @@
 // - claudeMd:   있는 CLAUDE.md 목록, 루트 목록에 적혔는데 파일이 없는 것(dangling), 파일은 있는데 목록에 없는 것(unlisted)
 // - candidates: 하위 CLAUDE.md를 둘 만한 폴더 (소스 파일 수 기준, CLAUDE.md 유무 표시)
 //
-// 사용법: node scan.mjs [저장소 루트] [--min-files N]
+// 사용법: node scan.mjs [저장소 루트] [--min-files N] [--only 폴더,폴더] [--links]
+//   --only   루트 바로 아래 파일과 그 폴더(와 하위 폴더)만 걷는다. 폴더 인자로 실행할 때 쓴다. candidates는 그 범위만,
+//            stack 중 파일에서 세는 값(tests·naming 등)도 그 범위 기준이다. claudeMd는 저장소 전체 기준이다.
+//   --links  CLAUDE.md·AGENTS.md만 찾아 claudeMd만 낸다(stack·candidates 생략). 고친 뒤 문서 연결만 다시 볼 때 쓴다.
 
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
@@ -14,7 +17,16 @@ import path from "node:path";
 const args = process.argv.slice(2);
 const minIndex = args.indexOf("--min-files");
 const MIN_FILES = minIndex >= 0 ? Number(args[minIndex + 1]) || 5 : 5;
-const positional = args.filter((arg, i) => !arg.startsWith("--") && args[i - 1] !== "--min-files");
+const onlyIndex = args.indexOf("--only");
+// 같은 경로와, 함께 지정한 상위 폴더에 이미 포함되는 하위 폴더는 빼서 같은 파일을 두 번 걷지 않게 한다.
+const within = (dir, parent) => dir === parent || dir.startsWith(`${parent}/`);
+const ONLY = onlyIndex >= 0
+    ? [...new Set((args[onlyIndex + 1] ?? "").split(",").map((dir) => dir.trim().replace(/^(\.\/)+/, "").replace(/\/+$/, "")).filter(Boolean))]
+          .sort((a, b) => a.length - b.length)
+          .filter((dir, i, dirs) => !dirs.slice(0, i).some((parent) => within(dir, parent)))
+    : null;
+const LINKS = args.includes("--links");
+const positional = args.filter((arg, i) => !arg.startsWith("--") && args[i - 1] !== "--min-files" && args[i - 1] !== "--only");
 const root = path.resolve(positional[0] ?? gitRoot(process.cwd()) ?? process.cwd());
 
 const SOURCE_EXT = new Set([".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".vue", ".svelte", ".py", ".go", ".rs", ".kt", ".swift", ".java", ".rb", ".php", ".dart"]);
@@ -94,11 +106,68 @@ function walk(dir, depth, visit) {
 
 const rel = (p) => path.relative(root, p).split(path.sep).join("/");
 
+const isDocName = (f) => ["CLAUDE.md", "AGENTS.md"].includes(path.basename(f));
+
+// walk와 같은 기준(무시 폴더, 숨김 폴더, 깊이)으로 CLAUDE.md·AGENTS.md만 찾는다. 저장소 전체를 걷지 않도록 git 목록을 먼저 쓰고,
+// git 저장소가 아니면 걸어서 찾는다.
+function listDocs() {
+    try {
+        const out = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 256 * 1024 * 1024 });
+        return out.split("\0").filter((f) => {
+            if (!f || !isDocName(f) || !existsSync(path.join(root, f))) return false;
+            const dirs = f.split("/").slice(0, -1);
+            return dirs.length <= MAX_DEPTH + 3 && dirs.every((d) => !IGNORED_DIRS.has(d) && (!d.startsWith(".") || d === ".github"));
+        });
+    } catch {
+        const docs = [];
+        walk(root, 0, (full, entry) => {
+            if (entry.isFile() && isDocName(entry.name)) docs.push(rel(full));
+        });
+        return docs;
+    }
+}
+
 // ---------- 파일 수집 ----------
+// --links는 문서 목록만, --only는 루트 바로 아래 파일과 지정 폴더만 걷는다. 인자가 없을 때만 저장소 전체를 걷는다.
 const files = [];
-walk(root, 0, (full, entry) => {
+const collect = (full, entry) => {
     if (entry.isFile()) files.push(rel(full));
-});
+};
+if (LINKS) {
+    files.push(...listDocs());
+} else if (ONLY) {
+    for (const entry of readdirSync(root, { withFileTypes: true })) if (entry.isFile()) files.push(entry.name);
+    for (const dir of ONLY) {
+        const full = path.join(root, dir);
+        if (existsSync(full) && statSync(full).isDirectory()) walk(full, dir.split("/").length, collect);
+    }
+    // 정규화 뒤에도 겹칠 수 있는 경우(심볼릭 링크 등)에 대비해 수집 결과도 중복을 없앤다.
+    const unique = [...new Set(files)];
+    files.length = 0;
+    files.push(...unique);
+} else {
+    walk(root, 0, collect);
+}
+
+// ---------- CLAUDE.md ----------
+// 모든 모드가 같은 목록을 보도록 문서는 항상 listDocs로 찾는다 (git 저장소면 .gitignore에 걸린 생성물 속 문서는 빠진다).
+const docs = LINKS ? files : listDocs();
+const claudeFiles = docs.filter((f) => path.basename(f) === "CLAUDE.md").sort();
+const nested = claudeFiles.filter((f) => f !== "CLAUDE.md");
+const rootText = existsSync(path.join(root, "CLAUDE.md")) ? readFileSync(path.join(root, "CLAUDE.md"), "utf8") : null;
+const listed = rootText ? [...new Set([...rootText.matchAll(/`([^`\s]+\/CLAUDE\.md)`/g)].map((m) => m[1].replace(/^\.\//, "")))] : [];
+const claudeMd = {
+    root: rootText === null ? null : { lines: rootText.split("\n").length },
+    nested: nested.map((f) => ({ path: f, lines: readFileSync(path.join(root, f), "utf8").split("\n").length })),
+    dangling: listed.filter((f) => !existsSync(path.join(root, f))),
+    unlisted: nested.filter((f) => !listed.includes(f)),
+    agentsMd: docs.filter((f) => path.basename(f) === "AGENTS.md").sort(),
+};
+
+if (LINKS) {
+    process.stdout.write(`${JSON.stringify({ root, claudeMd }, null, 2)}\n`);
+    process.exit(0);
+}
 
 // ---------- 스택 ----------
 const pkg = readJson(path.join(root, "package.json"));
@@ -153,19 +222,6 @@ const naming = {
     privateDirs: [...new Set(files.flatMap((f) => f.split("/").slice(0, -1).filter((part) => part.startsWith("_"))))].sort(),
 };
 
-// ---------- CLAUDE.md ----------
-const claudeFiles = files.filter((f) => path.basename(f) === "CLAUDE.md").sort();
-const nested = claudeFiles.filter((f) => f !== "CLAUDE.md");
-const rootText = existsSync(path.join(root, "CLAUDE.md")) ? readFileSync(path.join(root, "CLAUDE.md"), "utf8") : null;
-const listed = rootText ? [...new Set([...rootText.matchAll(/`([^`\s]+\/CLAUDE\.md)`/g)].map((m) => m[1].replace(/^\.\//, "")))] : [];
-const claudeMd = {
-    root: rootText === null ? null : { lines: rootText.split("\n").length },
-    nested: nested.map((f) => ({ path: f, lines: readFileSync(path.join(root, f), "utf8").split("\n").length })),
-    dangling: listed.filter((f) => !existsSync(path.join(root, f))),
-    unlisted: nested.filter((f) => !listed.includes(f)),
-    agentsMd: files.filter((f) => path.basename(f) === "AGENTS.md"),
-};
-
 // ---------- 후보 폴더 ----------
 // 폴더마다 "자기 + 전용 하위 폴더(_components, __tests__ 등)"의 소스 파일 수를 센다.
 const ownCount = new Map();
@@ -183,6 +239,7 @@ const candidates = [...ownCount.keys()]
     .filter((dir, i, all) => all.indexOf(dir) === i)
     .map((dir) => ({ dir, files: ownCount.get(dir) ?? 0, subtree: subtreeCount(dir), hasClaudeMd: claudeFiles.includes(`${dir}/CLAUDE.md`) }))
     .filter((c) => c.files >= MIN_FILES || c.hasClaudeMd)
+    .filter((c) => !ONLY || ONLY.some((dir) => within(c.dir, dir)))
     .sort((a, b) => a.dir.localeCompare(b.dir));
 
 // ---------- 출력 ----------
@@ -214,6 +271,7 @@ process.stdout.write(
             claudeMd,
             candidates,
             minFiles: MIN_FILES,
+            ...(ONLY ? { only: ONLY, note: "stack의 파일 집계(tests·naming 등)는 --only 범위 기준" } : {}),
         },
         null,
         2,
