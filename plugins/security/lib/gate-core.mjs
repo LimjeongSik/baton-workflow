@@ -1,7 +1,7 @@
 // baton 게이트 공통 코드: 변경 수집, 통과 기록, git 명령 해석, 위험도 판정, 리뷰 델타, git 훅 백스톱.
 //
-// 정본은 저장소 루트의 shared/gate-core.mjs다. 플러그인은 따로 설치되므로 review·security·git 플러그인의 lib/에
-// 같은 파일을 복사해 둔다. 고칠 때는 정본을 고치고 `node scripts/sync-shared.mjs`로 복사한다 (테스트가 어긋남을 잡는다).
+// 정본은 저장소 루트의 shared/gate-core.mjs다. 플러그인은 따로 설치되므로 review·security·git·progress·feature·refactor
+// 플러그인의 lib/에 같은 파일을 복사해 둔다. 고칠 때는 정본을 고치고 `node scripts/sync-shared.mjs`로 복사한다 (테스트가 어긋남을 잡는다).
 //
 // 통과 기록은 파일 내용(blob 해시) 단위다. 기록 뒤에 파일이 바뀌면 공백만 바뀌었어도 다시 검사 대상이 된다
 // (문자열·주석·문법을 모르는 공백 비교는 "a b" → "a  b", `return\n42` → `return 42`도 같다고 보기 때문이다).
@@ -83,9 +83,60 @@ export function isSource(relPath) {
 
 // ─── 변경 수집 ──────────────────────────────────────────────────────────────
 
-function worktreeHash(root, relPath) {
-    if (!existsSync(path.join(root, relPath))) return DELETED;
-    return git(root, "hash-object", "--", relPath);
+// 파일마다 git을 따로 띄우지 않도록 해시를 묶어서 조회한다. 인자 길이 제한을 넘지 않게 나눠 보낸다.
+const OBJECT_BATCH = 200;
+
+function inBatches(items, run) {
+    const out = [];
+    for (let i = 0; i < items.length; i += OBJECT_BATCH) out.push(...run(items.slice(i, i + OBJECT_BATCH)));
+    return out;
+}
+
+// `<rev>:<path>`·`:<path>` 여러 개의 객체 해시. 줄바꿈이 든 경로는 출력 줄과 짝을 맞출 수 없어 따로 조회한다.
+function objectHashes(root, specs) {
+    const out = new Array(specs.length);
+    const batched = [];
+    specs.forEach((spec, i) => {
+        if (spec.includes("\n")) out[i] = git(root, "rev-parse", spec);
+        else batched.push(i);
+    });
+    inBatches(batched, (chunk) => {
+        const hashes = lines(git(root, "rev-parse", ...chunk.map((i) => specs[i])));
+        if (hashes.length !== chunk.length) throw new Error("git rev-parse 결과 수가 요청과 다릅니다.");
+        chunk.forEach((i, k) => {
+            out[i] = hashes[k];
+        });
+        return [];
+    });
+    return out;
+}
+
+// 작업 트리 파일 여러 개의 blob 해시 (hash-object와 같은 필터 적용). 없는 파일은 삭제로 본다.
+function worktreeHashes(root, relPaths) {
+    const out = relPaths.map((relPath) => (existsSync(path.join(root, relPath)) ? null : DELETED));
+    const batched = [];
+    relPaths.forEach((relPath, i) => {
+        if (out[i] !== null) return;
+        if (relPath.includes("\n")) out[i] = git(root, "hash-object", "--", relPath);
+        else batched.push(i);
+    });
+    inBatches(batched, (chunk) => {
+        const hashes = lines(gitWith(root, ["hash-object", "--stdin-paths"], { input: `${chunk.map((i) => relPaths[i]).join("\n")}\n` }));
+        if (hashes.length !== chunk.length) throw new Error("git hash-object 결과 수가 요청과 다릅니다.");
+        chunk.forEach((i, k) => {
+            out[i] = hashes[k];
+        });
+        return [];
+    });
+    return out;
+}
+
+// 이름-상태 항목들에 rev 시점 해시를 붙인다. 삭제된 항목은 DELETED.
+function withHashes(root, entries, spec) {
+    const live = entries.filter((entry) => !entry.deleted);
+    const hashes = objectHashes(root, live.map((entry) => spec(entry.path)));
+    const byEntry = new Map(live.map((entry, i) => [entry, hashes[i]]));
+    return entries.map((entry) => ({ ...entry, hash: entry.deleted ? DELETED : byEntry.get(entry) }));
 }
 
 // name-status 한 줄을 { path, deleted }로. rename(R)·copy(C)는 새 경로와 함께 옛 경로의 삭제로 본다.
@@ -110,21 +161,19 @@ export function pendingChanges(root) {
     const changes = [];
 
     // index에 올라간 내용
-    for (const entry of parseNameStatus(git(root, "diff", "--cached", "--name-status", "-M", base))) {
-        if (!isSource(entry.path)) continue;
-        const hash = entry.deleted ? DELETED : git(root, "rev-parse", `:${entry.path}`);
-        changes.push({ path: entry.path, hash, where: "staged" });
+    const staged = parseNameStatus(git(root, "diff", "--cached", "--name-status", "-M", base)).filter((entry) => isSource(entry.path));
+    for (const entry of withHashes(root, staged, (file) => `:${file}`)) {
+        changes.push({ path: entry.path, hash: entry.hash, where: "staged" });
     }
     // 작업 트리 내용 (tracked 수정·삭제, untracked)
     const untracked = new Set(lines(git(root, "ls-files", "--others", "--exclude-standard")));
-    const worktreePaths = new Set([
-        ...parseNameStatus(git(root, "diff", "--name-status", "-M", base)).map((entry) => entry.path),
-        ...untracked,
-    ]);
-    for (const relPath of worktreePaths) {
-        if (!isSource(relPath)) continue;
-        changes.push({ path: relPath, hash: worktreeHash(root, relPath), where: "worktree", untracked: untracked.has(relPath) });
-    }
+    const worktreePaths = [
+        ...new Set([...parseNameStatus(git(root, "diff", "--name-status", "-M", base)).map((entry) => entry.path), ...untracked]),
+    ].filter(isSource);
+    const hashes = worktreeHashes(root, worktreePaths);
+    worktreePaths.forEach((relPath, i) => {
+        changes.push({ path: relPath, hash: hashes[i], where: "worktree", untracked: untracked.has(relPath) });
+    });
     return dedupe(changes);
 }
 
@@ -143,13 +192,8 @@ export function unpushedBase(root, { upstream } = {}) {
 
 // base..tip 사이에 바뀐 소스 파일의 tip 시점 내용
 export function rangeChanges(root, base, tip = "HEAD") {
-    const changes = [];
-    for (const entry of parseNameStatus(git(root, "diff", "--name-status", "-M", base, tip))) {
-        if (!isSource(entry.path)) continue;
-        const hash = entry.deleted ? DELETED : git(root, "rev-parse", `${tip}:${entry.path}`);
-        changes.push({ path: entry.path, hash, where: "unpushed" });
-    }
-    return dedupe(changes);
+    const entries = parseNameStatus(git(root, "diff", "--name-status", "-M", base, tip)).filter((entry) => isSource(entry.path));
+    return dedupe(withHashes(root, entries, (file) => `${tip}:${file}`).map((entry) => ({ path: entry.path, hash: entry.hash, where: "unpushed" })));
 }
 
 // 아직 원격에 없는 커밋들이 바꾼 소스 파일의 HEAD 시점 내용
@@ -606,13 +650,8 @@ export function shipBase(root) {
 
 // 스냅샷(tree)이 base에서 바꾼 소스 파일과 그 스냅샷 시점 내용. 리뷰 델타·감사·통과 기록이 모두 이 목록을 본다.
 export function snapshotChanges(root, { tree = snapshotTree(root), base = shipBase(root) } = {}) {
-    const changes = [];
-    for (const entry of parseNameStatus(git(root, "diff", "--name-status", "--no-renames", base, tree))) {
-        if (!isSource(entry.path)) continue;
-        const hash = entry.deleted ? DELETED : git(root, "rev-parse", `${tree}:${entry.path}`);
-        changes.push({ path: entry.path, hash, where: "snapshot" });
-    }
-    return changes;
+    const entries = parseNameStatus(git(root, "diff", "--name-status", "--no-renames", base, tree)).filter((entry) => isSource(entry.path));
+    return withHashes(root, entries, (file) => `${tree}:${file}`).map((entry) => ({ path: entry.path, hash: entry.hash, where: "snapshot" }));
 }
 
 function addedLines(root, base, tree, paths) {
@@ -703,12 +742,19 @@ const SYNTHETIC_IDENTITY = {
     GIT_COMMITTER_EMAIL: "baton@localhost",
 };
 
-function treeEntry(root, tree, file) {
-    const line = tryGit(root, "ls-tree", tree, "--", file);
-    if (!line) return null;
-    const [meta, ] = line.split("\t");
-    const [mode, , hash] = meta.split(" ");
-    return { mode, hash };
+// tree 안의 파일 여러 개의 { mode, hash }. 없는 파일은 결과에 없다.
+function treeEntries(root, tree, files) {
+    const entries = new Map();
+    inBatches(files, (chunk) => {
+        for (const record of (tryGit(root, "ls-tree", "-z", tree, "--", ...chunk) ?? "").split("\0")) {
+            if (!record) continue;
+            const tab = record.indexOf("\t");
+            const [mode, , hash] = record.slice(0, tab).split(" ");
+            entries.set(record.slice(tab + 1), { mode, hash });
+        }
+        return [];
+    });
+    return entries;
 }
 
 // 아직 통과하지 않은 내용만 diff로 보이는 두 커밋을 만든다.
@@ -720,13 +766,14 @@ export function buildDelta(root, store, { tree = snapshotTree(root), base = ship
     const changed = lines(git(root, "diff", "--name-only", "--no-renames", base, tree)).filter(isSource);
     const overrides = [];
     const reviewFiles = [];
-    for (const file of changed) {
-        const current = treeEntry(root, tree, file);
-        const change = { path: file, hash: current?.hash ?? DELETED, where: "unpushed" };
-        if (store.isPassed(root, change, passed)) continue;
+    const currentEntries = treeEntries(root, tree, changed);
+    const pending = changed.filter((file) => !store.isPassed(root, { path: file, hash: currentEntries.get(file)?.hash ?? DELETED, where: "unpushed" }, passed));
+    const baseEntries = base === EMPTY_TREE ? new Map() : treeEntries(root, base, pending);
+    for (const file of pending) {
+        const current = currentEntries.get(file);
         reviewFiles.push(file);
         const previous = [...(passed[file] ?? [])].reverse().find((hash) => hash === DELETED || tryGit(root, "cat-file", "-e", hash) !== null);
-        const fallback = base === EMPTY_TREE ? null : treeEntry(root, base, file);
+        const fallback = baseEntries.get(file) ?? null;
         const target = previous === undefined ? fallback : previous === DELETED ? null : { mode: current?.mode ?? fallback?.mode ?? "100644", hash: previous };
         overrides.push(target ? `${target.mode} ${target.hash}\t${file}` : `0 ${"0".repeat(40)}\t${file}`);
     }
@@ -1049,6 +1096,14 @@ function packageManagerVersion(name, root) {
     }
 }
 
+// cache(Map)를 넘기면 같은 조회를 한 번만 한다. 한 번의 판단(plan·facts) 안에서만 공유하고,
+// 검사 전후 비교(run)처럼 그 사이에 환경이 바뀌었을 수 있는 곳에는 넘기지 않는다.
+function cached(cache, key, compute) {
+    if (!cache) return compute();
+    if (!cache.has(key)) cache.set(key, compute());
+    return cache.get(key);
+}
+
 function declaredPackageManager(root) {
     try {
         return JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")).packageManager ?? null;
@@ -1058,18 +1113,22 @@ function declaredPackageManager(root) {
 }
 
 // 검사를 실행한 환경. cmd를 주면 인라인 환경 변수와 실제 패키지 매니저 버전까지 담는다.
-export function stageEnvironment(root, { cmd = null, names = [], cwd = process.cwd(), env = process.env } = {}) {
+export function stageEnvironment(root, { cmd = null, names = [], cwd = process.cwd(), env = process.env, cache = null } = {}) {
     const { parsed, inline, programs, commands } = parseCommand(cmd ?? "");
     // 셸 환경 비교에서 빼도 되는 변수는 모든 단순 명령이 각자 맨 앞에서 대입한 것뿐이다.
     // `NODE_ENV=test a && b`의 b는 셸의 NODE_ENV를 쓰고, export·set은 앞 명령이 실패하면 적용되지 않을 수 있어 빼지 않는다.
     const covered = commands.length ? [...commands[0].own].filter((name) => commands.every((command) => command.own.has(name))) : [];
     const tracked = [...new Set([...STAGE_ENV_NAMES, ...names])].filter((name) => !covered.includes(name)).sort();
-    const installState = INSTALL_STATE_FILES.filter((file) => existsSync(path.join(root, file))).map((file) => `${file}:${digest(readFileSync(path.join(root, file)))}`);
+    const install = cached(cache, `install\0${root}`, () => {
+        const state = INSTALL_STATE_FILES.filter((file) => existsSync(path.join(root, file))).map((file) => `${file}:${digest(readFileSync(path.join(root, file)))}`);
+        return state.length ? digest(state.join("\n")) : null;
+    });
+    const manager = PACKAGE_MANAGERS[programs.find((name) => PACKAGE_MANAGERS[name])];
     return {
         runtime: `node ${process.version} ${process.platform}-${process.arch}`,
         packageManager: declaredPackageManager(root),
-        packageManagerVersion: packageManagerVersion(PACKAGE_MANAGERS[programs.find((name) => PACKAGE_MANAGERS[name])], root),
-        install: installState.length ? digest(installState.join("\n")) : null,
+        packageManagerVersion: cached(cache, `pm\0${manager}\0${root}`, () => packageManagerVersion(manager, root)),
+        install,
         cwd: path.relative(root, cwd) || ".",
         vars: Object.fromEntries(tracked.map((name) => [name, env[name] === undefined ? null : digest(env[name])])),
         inline: Object.fromEntries(Object.entries(inline).map(([name, value]) => [name, digest(value)])),

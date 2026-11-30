@@ -11,7 +11,9 @@ import path from "node:path";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 export const TARGETS = {
-    "gate-core.mjs": ["plugins/review/lib", "plugins/security/lib", "plugins/git/lib", "plugins/progress/lib"],
+    "gate-core.mjs": ["plugins/review/lib", "plugins/security/lib", "plugins/git/lib", "plugins/progress/lib", "plugins/feature/lib", "plugins/refactor/lib"],
+    // 검사 기록. 스킬 폴더의 scripts/에 두고 ../../../lib/gate-core.mjs를 import한다.
+    "stage.mjs": ["plugins/git/skills/ship/scripts", "plugins/feature/skills/build/scripts", "plugins/refactor/skills/sweep/scripts"],
     "testing-rules.md": ["plugins/feature/skills/build/references", "plugins/test/skills/write/references"],
 };
 
