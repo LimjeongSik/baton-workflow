@@ -119,18 +119,24 @@ claude plugin update feature@baton -s project
 
 | 플러그인 | 버전 | 바뀐 점 |
 |---|---|---|
-| [git](plugins/git) | 0.4.2 | `stage.mjs run`으로 검사를 직접 실행하고, 그 실행 환경(런타임, 실제 패키지 매니저 버전, 의존성 설치 상태, 작업 디렉터리, 환경 변수 지문)과 함께 기록합니다. 내용이 같아도 환경이 다르면 다시 돌리고, `--partial`로 기록한 일부 범위 실행이나 검사 도중 작업 트리·환경이 바뀐 실행은 재사용하지 않습니다. 명령의 `이름=값`은 해시로 바꿔 남기고, 해석할 수 없는 명령(`$변수`, `$(…)`, `sh -c` 등)은 원문을 남기지 않습니다 |
-| [progress](plugins/progress) | 0.2.1 | 진행 문서의 마지막 검증은 `git:ship`과 같은 기준으로 판단합니다. 일부 범위만 통과했으면 "관련 테스트만 통과", 환경이 바뀌었으면 "현재 환경에서 재검증 필요"로 안내합니다 |
-| [security](plugins/security) | 0.3.1 | 시크릿 파일 이름 패턴은 확인 후보로 두고, 내용을 열어 실제 값이 있을 때 critical로 확정합니다. 확인하지 못한 후보는 지적 표가 아니라 "확인 못 한 후보"로 따로 보고하고, sign-off는 이 목록이 있으면 사용자에게 먼저 보입니다. 미커밋 변경·미푸시 커밋·전체 이력 중 어디까지 검사했는지 보고합니다 |
-| [review](plugins/review) | 0.3.2 | `.claude/` 아래 파일과 스킬·에이전트·명령·훅 정의 문서도 검사한다는 실제 게이트 동작에 맞춰 문서를 고쳤습니다 |
-| [prefs](plugins/prefs) | 0.4.4 | 고치지 않고 받아들인 결과는 근거 횟수만 늘리고 `[확정]`으로 올리지 않습니다. 기록·정리·scrub 전체를 프로젝트별 잠금 안에서 하고, scrub은 쓰기 직전에 다시 확인해 다른 세션이 붙인 줄을 덮어쓰지 않습니다 |
-| [refactor](plugins/refactor) | 0.1.6 | 작업 트리에 기존 변경이 있어도 멈추지 않고, 그 파일만 범위에서 빼고 진행합니다. 되돌릴 때는 이번에 만진 파일만 되돌립니다 |
+| [feature](plugins/feature) | 0.1.7 | 보안 점검 → 문서 갱신(`context:sync`, `progress:update pre-verify`) → 최종 검증 순서로 바꾸고, 최종 검증을 `stage.mjs run`으로 기록합니다. 검증 뒤에 문서가 바뀌지 않으므로 이어서 `git:ship`을 하면 같은 내용·명령·환경일 때 검사를 다시 돌리지 않습니다. 구현 에이전트에는 읽을 결정 문서·폴더 `CLAUDE.md` 경로를 넘겨 다시 탐색하지 않게 하고, 하위 보고는 통과면 요약 한 줄, 실패면 관련 출력만 남깁니다 |
+| [refactor](plugins/refactor) | 0.1.7 | 문서를 먼저 갱신한 뒤 최종 검증을 `stage.mjs run`으로 기록해 `git:ship`이 재사용합니다. 적용 에이전트의 통과 로그는 요약만 보고합니다 |
+| [git](plugins/git) | 0.4.3 | `stage.mjs plan`이 checks·tests 판단에서 패키지 매니저 버전·설치 상태 조회를 한 번만 합니다(검사 전후 비교는 그대로). 변경 파일 해시를 묶어서 조회해 파일이 많을 때 git 실행 횟수를 줄였습니다 |
+| [progress](plugins/progress) | 0.2.2 | `pre-verify` 인자를 추가했습니다. 최종 검증 직전에 불려 검사를 돌리지 않고, 7절에는 결과 없이 곧 실행할 명령을 "검증 예정"으로 적습니다. 실제 결과는 `stage.mjs` 기록이 기준이며, `facts.mjs`와 세션 시작 알림이 7절이 "검증 예정"이면 지금 내용의 기록 결과를 알립니다. 인자 없이 실행하면 `stage.mjs` 기록이 지금 내용·환경과 맞을 때 7절에 옮기고 다시 돌리지 않습니다. 템플릿은 `init` 때만 읽는 참고 문서로 옮겼습니다 |
+| [context](plugins/context) | 0.1.3 | 폴더 인자를 받으면 `scan.mjs --only`로 루트 바로 아래 파일과 그 폴더만 걷고, 루트는 하위 목록만 갱신합니다. 마지막 확인은 `--links`로 CLAUDE.md·AGENTS.md만 찾아 봅니다. 문서 목록은 모든 모드에서 git 목록(`.gitignore` 반영)으로 구합니다 |
+| [review](plugins/review) · [security](plugins/security) | 0.3.3 · 0.3.2 | 공통 코드(gate-core) 갱신: 파일 해시 일괄 조회 |
 
 <details>
 <summary>이전 변경</summary>
 
 | 플러그인 | 버전 | 바뀐 점 |
 |---|---|---|
+| [git](plugins/git) | 0.4.2 | `stage.mjs run`으로 검사를 직접 실행하고, 그 실행 환경(런타임, 실제 패키지 매니저 버전, 의존성 설치 상태, 작업 디렉터리, 환경 변수 지문)과 함께 기록합니다. 내용이 같아도 환경이 다르면 다시 돌리고, `--partial`로 기록한 일부 범위 실행이나 검사 도중 작업 트리·환경이 바뀐 실행은 재사용하지 않습니다. 명령의 `이름=값`은 해시로 바꿔 남기고, 해석할 수 없는 명령(`$변수`, `$(…)`, `sh -c` 등)은 원문을 남기지 않습니다 |
+| [progress](plugins/progress) | 0.2.1 | 진행 문서의 마지막 검증은 `git:ship`과 같은 기준으로 판단합니다. 일부 범위만 통과했으면 "관련 테스트만 통과", 환경이 바뀌었으면 "현재 환경에서 재검증 필요"로 안내합니다 |
+| [security](plugins/security) | 0.3.1 | 시크릿 파일 이름 패턴은 확인 후보로 두고, 내용을 열어 실제 값이 있을 때 critical로 확정합니다. 확인하지 못한 후보는 지적 표가 아니라 "확인 못 한 후보"로 따로 보고하고, sign-off는 이 목록이 있으면 사용자에게 먼저 보입니다. 미커밋 변경·미푸시 커밋·전체 이력 중 어디까지 검사했는지 보고합니다 |
+| [review](plugins/review) | 0.3.2 | `.claude/` 아래 파일과 스킬·에이전트·명령·훅 정의 문서도 검사한다는 실제 게이트 동작에 맞춰 문서를 고쳤습니다 |
+| [prefs](plugins/prefs) | 0.4.4 | 고치지 않고 받아들인 결과는 근거 횟수만 늘리고 `[확정]`으로 올리지 않습니다. 기록·정리·scrub 전체를 프로젝트별 잠금 안에서 하고, scrub은 쓰기 직전에 다시 확인해 다른 세션이 붙인 줄을 덮어쓰지 않습니다 |
+| [refactor](plugins/refactor) | 0.1.6 | 작업 트리에 기존 변경이 있어도 멈추지 않고, 그 파일만 범위에서 빼고 진행합니다. 되돌릴 때는 이번에 만진 파일만 되돌립니다 |
 | [ui](plugins/ui) | 0.2.3 | 본문에는 단계 순서, 에이전트에 넘길 것, 결과 확인, 승인, 예외 처리만 남기고 컬러·타이포·카피의 상세 규칙은 참고 문서에만 둡니다. 한국어 검수 절차는 `korean-copy.md` 한 곳에서 정합니다 |
 | [feature](plugins/feature) | 0.1.6 | 테스트 에이전트가 test와 같은 테스트 작성 규칙을 씁니다. 구현 에이전트는 바꾼 파일만, 테스트 에이전트는 쓴 테스트만 검사하고, 전체 검사는 메인이 한 번 합니다 |
 | [test](plugins/test) | 0.1.5 | 테스트 위치를 프로젝트 규칙 → 기존 배치 → 언어별 기본값(`__tests__/` 등) 순으로 정합니다. 사용자가 러너 설치까지 요청했으면 다시 묻지 않습니다 |
@@ -254,10 +260,11 @@ plugins/<이름>/
 ├── skills/<스킬>/SKILL.md
 ├── agents/<에이전트>.md
 ├── hooks/hooks.json
-└── lib/                 # shared/에서 복사한 공통 코드 (review·security·git·progress)
+└── lib/                 # shared/에서 복사한 공통 코드 (review·security·git·progress·feature·refactor)
 shared/gate-core.mjs     # 게이트 공통 코드의 정본
+shared/stage.mjs         # 검사 기록 스크립트의 정본 (git·feature·refactor 스킬의 scripts/로 복사)
 shared/testing-rules.md  # 테스트 작성 규칙의 정본 (feature·test의 references/로 복사)
-scripts/sync-shared.mjs  # 정본을 각 플러그인 lib/로 복사
+scripts/sync-shared.mjs  # 정본을 각 플러그인으로 복사
 scripts/package.mjs      # 배포용 ZIP 만들기
 ```
 
